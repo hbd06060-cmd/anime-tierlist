@@ -3310,7 +3310,7 @@ async function generateRecommendations(btn) {
     c: appState.tierList.C.map(a => `${a.title}${a.userReview ? ` - ${a.userReview}` : ''}`).join(', '),
     d: appState.tierList.D.map(a => `${a.title}${a.userReview ? ` - ${a.userReview}` : ''}`).join(', ')
   })
-}, 20000);
+}, 60000);
 
     if (!response.ok) {
   let errBody = null;
