@@ -2,7 +2,7 @@
 // 별도 키가 없다. Vercel이 요청마다 넣어 주는 OIDC 토큰으로 인증한다.
 const MODELS = (process.env.AI_MODELS || 'google/gemini-2.5-flash,openai/gpt-5-mini').split(',').map(s => s.trim());
 // 무료 크레딧은 취향 라이브러리와 같이 쓴다. 이 금액(달러) 아래로 남으면 여기서는 쓰지 않는다
-const KEEP = 1;
+const KEEP = 0;
 let seen = { at: 0, left: null };
 
 async function creditLeft(token) {
