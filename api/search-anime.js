@@ -1,46 +1,18 @@
+import { askJSON, sameSite } from './_ai.js';
+
 export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
     
-    const { query } = req.body;
+    if (!sameSite(req)) return res.status(403).json({ error: 'Forbidden' });
+
+    const query = String(req.body?.query || '').trim().slice(0, 100);
     if (!query) return res.status(400).json({ error: 'Query required' });
 
-    const apiKey = process.env.GEMINI_API_KEY;
     const tmdbApiKey = process.env.TMDB_API_KEY;
 
-    async function callGeminiJSON(promptText, schema) {
-        const payload = {
-            contents: [{
-                parts: [{ text: promptText }]
-            }],
-            generationConfig: {
-                responseMimeType: "application/json",
-                responseSchema: schema
-            }
-        };
-
-        const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
-
-        for (const model of models) {
-            try {
-                const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                if (!r.ok) continue;
-
-                const json = await r.json();
-                const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (!text) continue;
-
-                return JSON.parse(text.replace(/```json/g, '').replace(/```/g, '').trim());
-            } catch (e) {
-                continue;
-            }
-        }
-
-        return null;
+    // AI가 안 되면 null. 그래도 일반 검색은 계속한다
+    async function askAI(promptText) {
+        try { return await askJSON(req, promptText, { max: 1500, wait: 5000 }); } catch (e) { return null; }
     }
 
     async function fetchTMDb(term) {
@@ -85,22 +57,18 @@ export default async function handler(req, res) {
             .trim();
     }
 
-    // STEP 1: 1차 제목 보정
-    const correctedData = await callGeminiJSON(
-        `사용자가 애니메이션 "${query}"을(를) 찾으려 합니다.
+    // STEP 1: 적은 그대로 먼저 찾는다. 제목이 맞는 애니가 나오면 AI를 쓰지 않는다
+    let initialResults = await fetchTMDb(query);
+    const direct = onlyAnime(initialResults).some(r => calcSim(r.name || r.title, r.original_name || r.original_title, query) > 0);
+
+    // 안 나오면 줄임말, 오타를 AI로 바로잡는다
+    const correctedData = direct ? null : await askAI(`사용자가 애니메이션 "${query}"을(를) 찾으려 합니다.
 줄임말, 오타, 비공식 명칭일 수 있습니다.
 TMDb에서 검색하기 가장 적합한 공식 제목 1개를 JSON으로 반환하세요.
 작품을 새로 창작하지 말고, 실제로 존재하는 제목 기준으로만 답하세요.
 마크다운 없이 순수 JSON만 응답하세요.
 
-{"correctedTitle": "TMDb 검색용 제목"}`,
-        {
-            type: "OBJECT",
-            properties: {
-                correctedTitle: { type: "STRING" }
-            }
-        }
-    );
+{"correctedTitle": "TMDb 검색용 제목"}`);
 
     const correctedTitle = correctedData?.correctedTitle || query;
 
@@ -116,8 +84,7 @@ TMDb에서 검색하기 가장 적합한 공식 제목 1개를 JSON으로 반환
         correctedTitle.split('：')[0].trim()
     ];
 
-    let initialResults = [];
-    for (const term of [...new Set(baseTerms)].filter(Boolean)) {
+    for (const term of direct ? [] : [...new Set(baseTerms)].filter(Boolean)) {
         const fetched = await fetchTMDb(term);
         initialResults = mergeAndDedupe(initialResults, fetched);
     }
@@ -126,8 +93,7 @@ TMDb에서 검색하기 가장 적합한 공식 제목 1개를 JSON으로 반환
 
     // STEP 3: 결과가 약하면 Gemini에게 유사 검색어 여러 개 요청
     if (animeResults.length === 0) {
-        const altData = await callGeminiJSON(
-            `사용자가 애니메이션 "${query}"을 찾고 있습니다.
+        const altData = await askAI(`사용자가 애니메이션 "${query}"을 찾고 있습니다.
 현재 1차 보정 제목은 "${correctedTitle}" 입니다.
 TMDb에서 검색이 잘 될 가능성이 높은 제목 후보를 최대 6개 만들어 주세요.
 
@@ -142,17 +108,7 @@ TMDb에서 검색이 잘 될 가능성이 높은 제목 후보를 최대 6개 �
 
 {
   "alternatives": ["후보1", "후보2", "후보3"]
-}`,
-            {
-                type: "OBJECT",
-                properties: {
-                    alternatives: {
-                        type: "ARRAY",
-                        items: { type: "STRING" }
-                    }
-                }
-            }
-        );
+}`);
 
         const aliasMap = {
             "윈브레": ["WINBRE", "WIND BREAKER", "윈드 브레이커"],

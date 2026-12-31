@@ -1,14 +1,13 @@
+import { askJSON, sameSite } from './_ai.js';
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
-  const { ss, s, a, b, c, d, preferenceInsights } = req.body || {};
-  const apiKey = process.env.GEMINI_API_KEY;
+  if (!sameSite(req)) return res.status(403).json({ error: 'Forbidden' });
 
-  if (!apiKey) {
-    return res.status(500).json({ error: 'Missing GEMINI_API_KEY' });
-  }
+  const { ss, s, a, b, c, d, preferenceInsights } = req.body || {};
 
   const safeList = (arr, formatter) => {
     try {
@@ -63,36 +62,9 @@ ${insightText}
 - titleEn은 10-40자 정도의 짧은 영어 별명이어야 한다.
 - description은 1-3문장, 90-220자 내외로만 작성한다.
 - 설명은 결과만 말하고, 분석 과정이나 내부 규칙 설명은 절대 포함하지 마라.
+
+형식: {"titleKo": "", "titleEn": "", "description": ""}
 `;
-
-  const payload = {
-    contents: [
-      {
-        parts: [{ text: prompt }]
-      }
-    ],
-    generationConfig: {
-      temperature: 0.4,
-      topP: 0.8,
-      topK: 20,
-      maxOutputTokens: 220,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        required: ['titleKo', 'titleEn', 'description'],
-        properties: {
-          titleKo: { type: 'STRING' },
-          titleEn: { type: 'STRING' },
-          description: { type: 'STRING' }
-        }
-      }
-    }
-  };
-
-  const models = [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite'
-  ];
 
   const isBadProfileText = (value) => {
     const text = String(value || '').trim();
@@ -130,72 +102,11 @@ ${insightText}
     };
   };
 
-  const parseGeminiJson = (text) => {
-    const cleaned = String(text || '')
-      .replace(/```json/gi, '')
-      .replace(/```/g, '')
-      .trim();
-
-    return JSON.parse(cleaned);
-  };
-
-  let lastError = null;
-
-  for (const model of models) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 40000);
-
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal
-        }
-      );
-
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        lastError = `Model ${model} failed: ${response.status} ${errText}`;
-        continue;
-      }
-
-      const json = await response.json();
-      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-      if (!text) {
-        lastError = `Model ${model} returned empty text`;
-        continue;
-      }
-
-      let parsed;
-      try {
-        parsed = parseGeminiJson(text);
-      } catch (parseErr) {
-        lastError = `Model ${model} JSON parse failed: ${parseErr.message}`;
-        continue;
-      }
-
-      const sanitized = sanitizeProfile(parsed);
-      if (!sanitized) {
-        lastError = `Model ${model} returned invalid profile shape/content`;
-        continue;
-      }
-
-      return res.status(200).json(sanitized);
-    } catch (err) {
-      lastError = `Model ${model} error: ${err.message}`;
-      continue;
-    }
+  try {
+    const data = await askJSON(req, prompt, { max: 3000, wait: 20000, ok: v => sanitizeProfile(v) });
+    return res.status(200).json(sanitizeProfile(data));
+  } catch (e) {
+    console.error('taste-profile failed:', e.message);
+    return res.status(e.message === 'credit_low' ? 429 : 502).json({ error: e.message === 'credit_low' ? 'credit_low' : 'taste_profile_generation_failed' });
   }
-
-  console.error('taste-profile failed:', lastError);
-  return res.status(502).json({
-    error: 'taste_profile_generation_failed',
-    detail: lastError || 'Unknown error'
-  });
 }

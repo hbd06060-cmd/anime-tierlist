@@ -1,12 +1,4 @@
-// 캐시 기능은 잠시 비활성화
-
-function safeJsonParse(text) {
-  try {
-    return JSON.parse(String(text || '').replace(/```json/g, '').replace(/```/g, '').trim());
-  } catch (err) {
-    return null;
-  }
-}
+import { askJSON, sameSite } from './_ai.js';
 
 export default async function handler(req, res) {
   try {
@@ -14,19 +6,10 @@ export default async function handler(req, res) {
       return res.status(405).json({ error: 'Method Not Allowed' });
     }
 
+    if (!sameSite(req)) return res.status(403).json({ error: 'Forbidden' });
+
     const body = req.body || {};
     const { titles, ss, s, a, b, c, d, preferenceInsights } = body;
-    const apiKey = process.env.GEMINI_API_KEY;
-
-    console.log('recommend route hit');
-console.log('hasGeminiKey:', !!apiKey);
-console.log('body keys:', Object.keys(body || {}));
-
-    if (!apiKey) {
-      return res.status(500).json({
-        error: 'missing GEMINI_API_KEY'
-      });
-    }
 
     const insightText = preferenceInsights
       ? `
@@ -51,12 +34,7 @@ ${(preferenceInsights.reviewEvidence || []).slice(0, 12).map(x => `- ${x.title} 
 `
       : '';
 
-    const payload = {
-      contents: [
-        {
-          parts: [
-            {
-              text: `사용자가 이미 본 작품 목록:
+    const prompt = `사용자가 이미 본 작품 목록:
 ${titles || '없음'}
 
 등급별 티어리스트:
@@ -98,70 +76,20 @@ ${insightText}
   "title": "작품명",
   "originalTitle": "원제",
   "reason": "이 사용자는 ...을 좋아하고 ...에는 민감하기 때문에 이 작품이 잘 맞을 가능성이 높다."
-}`
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: {
-              title: { type: 'STRING' },
-              originalTitle: { type: 'STRING' },
-              reason: { type: 'STRING' }
-            },
-            required: ['title', 'originalTitle', 'reason']
-          }
-        }
-      }
-    };
+}`;
 
-    let result = null;
-const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
-
-    for (const model of models) {
-      try {
-        const r = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          }
-        );
-
-        if (!r.ok) {
-          const badText = await r.text().catch(() => '');
-          console.error(`gemini bad response from ${model}:`, r.status, badText);
-          continue;
-        }
-
-        const json = await r.json();
-        const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-        const parsed = safeJsonParse(text);
-
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          result = parsed;
-          console.log('recommend gemini success model:', model);
-          break;
-        }
-      } catch (e) {
-        console.error(`gemini fetch error from ${model}:`, e);
-        continue;
-      }
-    }
-
-    if (!result) {
-      return res.status(429).json({
-        error: 'AI limit reached or invalid AI response'
+    let result;
+    try {
+      result = await askJSON(req, prompt, {
+        max: 6000,
+        wait: 25000,
+        ok: v => Array.isArray(v) && v.length > 0 && v.every(x => x?.title && x?.reason)
       });
+    } catch (e) {
+      return res.status(e.message === 'credit_low' ? 429 : 502).json({ error: e.message === 'credit_low' ? 'credit_low' : 'ai_failed' });
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json(result.slice(0, 4));
   } catch (err) {
     console.error('recommend fatal error:', err);
     return res.status(500).json({
